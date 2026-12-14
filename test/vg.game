@@ -1,0 +1,3 @@
+entry : vg.lua
+extlua_preload : vg
+extlua_entry : extlua_init

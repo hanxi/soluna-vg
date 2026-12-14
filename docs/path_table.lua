@@ -1,0 +1,57 @@
+---@meta soluna.vg
+
+---path 表：soluna-vg 的输入格式
+---Path table: the input format of soluna-vg.
+---
+---一个 path 表描述一条（或一组）轮廓，外加填充/描边的样式。轮廓由 verbs
+---数组给出，坐标是逻辑像素（与 soluna 的 batch/layer 同一坐标系）。
+---A path table describes one or more contours plus fill/stroke style. The
+---coordinates are logical pixels, the same space as batch/layer.
+---
+---```lua
+---{
+---  verbs = {
+---    { "M", x, y },                          -- moveTo
+---    { "L", x, y },                          -- lineTo
+---    { "C", x1, y1, x2, y2, x, y },          -- cubic
+---    { "Q", cx, cy, x, y },                  -- quadratic
+---    { "Z" },                                -- close
+---  },
+---  fill    = 0xAARRGGBB,   -- nil 表示不填充 / nil: no fill
+---  stroke  = 0xAARRGGBB,   -- nil 表示不描边 / nil: no stroke
+---  width   = 1.5,          -- stroke-width
+---  rule    = "nonzero",    -- "nonzero" | "evenodd"
+---  cap     = "butt",       -- "butt" | "round" | "square"
+---  join    = "miter",      -- "miter" | "round" | "bevel"
+---  miter   = 4,
+---  opacity = 1.0,
+---}
+---```
+---
+---`Z` 之后再 `M` 会开始新的子路径；孔洞就是两条反向的子路径（nonzero），
+---或者任意两条子路径（evenodd）。自交轮廓由 libtess2 按 winding 规则处理。
+---A `M` after `Z` starts a new sub path. Holes are two sub paths with
+---opposite winding (nonzero) or any two sub paths (evenodd). Self
+---intersections are resolved by libtess2 with the winding rule.
+---
+---@class soluna.VGPath
+---@field verbs table[] 操作序列 / verb list
+---@field fill? integer ARGB
+---@field stroke? integer ARGB
+---@field width? number
+---@field rule? "nonzero"|"evenodd"
+---@field cap? "butt"|"round"|"square"
+---@field join? "miter"|"round"|"bevel"
+---@field miter? number
+---@field opacity? number
+
+---@class soluna.VGGeometry
+---@field geometry string 打包后的几何（header + 20B 顶点）/ packed geometry
+---@field color integer ARGB
+---@field bbox number[] { minx, miny, maxx, maxy }
+
+---@class soluna.VGOpts
+---@field scale? number 整体缩放，默认 1 / uniform scale, default 1
+---@field tolerance? number 扁平化容差（逻辑像素），默认 0.25 / flattening tolerance
+---@field opacity? number 额外 alpha 乘数 / extra alpha multiplier
+---@field winding? "nonzero"|"evenodd" 覆盖 path.rule / overrides path.rule
