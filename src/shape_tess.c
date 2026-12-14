@@ -8,7 +8,6 @@
 
 #define PI 3.14159265358979323846f
 #define FLAT_TOL 0.25f
-#define SAMPLE_EPS 0.25f
 #define MERGE_EPS 1e-4f
 
 // ---------------------------------------------------------------------------
@@ -123,8 +122,10 @@ new_contour(struct vg_path *p) {
 	if (p->n == p->cap) {
 		int cap = p->cap ? p->cap * 2 : 4;
 		struct vg_contour *c = (struct vg_contour *)realloc(p->c, (size_t)cap * sizeof(*c));
-		if (c == NULL)
+		if (c == NULL) {
+			p->oom = 1;
 			return NULL;
+		}
 		p->c = c;
 		p->cap = cap;
 	}
@@ -138,6 +139,26 @@ current_contour(struct vg_path *p) {
 	if (p->n == 0)
 		return new_contour(p);
 	return &p->c[p->n - 1];
+}
+
+static void
+path_point(struct vg_path *p, struct vg_contour *c, float x, float y) {
+	if (contour_push(c, x, y))
+		p->oom = 1;
+}
+
+static struct vg_contour *
+drawing_contour(struct vg_path *p) {
+	if (p->oom)
+		return NULL;
+	struct vg_contour *c = current_contour(p);
+	if (c != NULL && c->closed) {
+		float x = c->pts[0], y = c->pts[1];
+		c = new_contour(p);
+		if (c != NULL)
+			path_point(p, c, x, y);
+	}
+	return p->oom ? NULL : c;
 }
 
 void
@@ -156,6 +177,8 @@ vg_path_free(struct vg_path *p) {
 
 void
 vg_path_move_to(struct vg_path *p, float x, float y) {
+	if (p->oom)
+		return;
 	struct vg_contour *c = current_contour(p);
 	if (c == NULL)
 		return;
@@ -163,28 +186,41 @@ vg_path_move_to(struct vg_path *p, float x, float y) {
 		c = new_contour(p);
 	if (c == NULL)
 		return;
-	contour_push(c, x, y);
+	path_point(p, c, x, y);
 }
 
 void
 vg_path_line_to(struct vg_path *p, float x, float y) {
-	struct vg_contour *c = current_contour(p);
-	if (c == NULL || c->n == 0) {
-		vg_path_move_to(p, x, y);
+	struct vg_contour *c = drawing_contour(p);
+	if (c == NULL)
+		return;
+	if (c->n == 0) {
+		path_point(p, c, x, y);
 		return;
 	}
 	float lx = c->pts[(c->n - 1) * 2];
 	float ly = c->pts[(c->n - 1) * 2 + 1];
 	if (fabsf(lx - x) < MERGE_EPS && fabsf(ly - y) < MERGE_EPS)
 		return;
-	contour_push(c, x, y);
+	path_point(p, c, x, y);
 }
 
 void
 vg_path_close(struct vg_path *p) {
-	struct vg_contour *c = current_contour(p);
-	if (c != NULL)
-		c->closed = 1;
+	if (p->n == 0)
+		return;
+	struct vg_contour *c = &p->c[p->n - 1];
+	if (c->n == 0 || c->closed)
+		return;
+	// The closing edge is implicit. A duplicate endpoint makes the stroke
+	// skip both turns at the seam as degenerate.
+	if (c->n > 1) {
+		const float *last = &c->pts[(c->n - 1) * 2];
+		float dx = last[0] - c->pts[0], dy = last[1] - c->pts[1];
+		if (dx * dx + dy * dy < MERGE_EPS * MERGE_EPS)
+			--c->n;
+	}
+	c->closed = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -208,6 +244,8 @@ point_line_dist(float x, float y, float x0, float y0, float x1, float y1) {
 static void
 flatten_cubic(struct vg_path *p, float x0, float y0, float x1, float y1,
 	float x2, float y2, float x3, float y3, float tol, int depth) {
+	if (p->oom)
+		return;
 	if (depth >= 16 ||
 		(point_line_dist(x1, y1, x0, y0, x3, y3) <= tol &&
 		 point_line_dist(x2, y2, x0, y0, x3, y3) <= tol)) {
@@ -226,12 +264,12 @@ flatten_cubic(struct vg_path *p, float x0, float y0, float x1, float y1,
 
 void
 vg_path_cubic_to(struct vg_path *p, float x1, float y1, float x2, float y2, float x3, float y3, float tol) {
-	struct vg_contour *c = current_contour(p);
+	struct vg_contour *c = drawing_contour(p);
 	if (c == NULL || c->n == 0) {
 		vg_path_move_to(p, x3, y3);
 		return;
 	}
-	if (tol <= 0)
+	if (!(tol > 0) || !isfinite(tol))
 		tol = FLAT_TOL;
 	float x0 = c->pts[(c->n - 1) * 2];
 	float y0 = c->pts[(c->n - 1) * 2 + 1];
@@ -240,7 +278,7 @@ vg_path_cubic_to(struct vg_path *p, float x1, float y1, float x2, float y2, floa
 
 void
 vg_path_quad_to(struct vg_path *p, float x1, float y1, float x2, float y2, float tol) {
-	struct vg_contour *c = current_contour(p);
+	struct vg_contour *c = drawing_contour(p);
 	if (c == NULL || c->n == 0) {
 		vg_path_move_to(p, x2, y2);
 		return;
@@ -255,385 +293,286 @@ vg_path_quad_to(struct vg_path *p, float x1, float y1, float x2, float y2, float
 }
 
 // ---------------------------------------------------------------------------
-// winding
+// Tessellation and anti-aliasing along its output boundary.
 
 static int
-winding_at(const struct vg_path *p, float x, float y) {
-	int w = 0;
-	int k;
-	for (k = 0; k < p->n; k++) {
-		const struct vg_contour *c = &p->c[k];
-		if (c->n < 3)
-			continue;
-		int i;
-		for (i = 0; i < c->n; i++) {
-			int j = (i + 1) % c->n;
-			float x0 = c->pts[i * 2], y0 = c->pts[i * 2 + 1];
-			float x1 = c->pts[j * 2], y1 = c->pts[j * 2 + 1];
-			if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
-				float t = (y - y0) / (y1 - y0);
-				if (x0 + t * (x1 - x0) > x)
-					w += (y1 > y0) ? 1 : -1;
-			}
-		}
+outward_normal(const TESSreal *vertices, const TESSindex *triangle, int edge,
+	float *nx, float *ny) {
+	const TESSreal *a = &vertices[triangle[edge] * 2];
+	const TESSreal *b = &vertices[triangle[(edge + 1) % 3] * 2];
+	const TESSreal *c = &vertices[triangle[(edge + 2) % 3] * 2];
+	float dx = b[0] - a[0], dy = b[1] - a[1];
+	float len = sqrtf(dx * dx + dy * dy);
+	if (len == 0.0f)
+		return 0;
+	int winding = dx * (c[1] - a[1]) - dy * (c[0] - a[0]) < 0 ? -1 : 1;
+	*nx = winding * dy / len;
+	*ny = -winding * dx / len;
+	return winding;
+}
+
+static void
+add_fringe(struct vg_geometry *g, const TESSreal *vertices, const TESSindex *triangles,
+	const TESSindex *triangle, int edge) {
+	float nx, ny;
+	int winding = outward_normal(vertices, triangle, edge, &nx, &ny);
+	if (winding == 0)
+		return;
+	const TESSreal *a = &vertices[triangle[edge] * 2];
+	int end = (edge + 1) % 3;
+	TESSindex end_vertex = triangle[end];
+	const TESSreal *b = &vertices[end_vertex * 2];
+	add_vertex(g, a[0], a[1], nx, ny, 1.0f);
+	add_vertex(g, b[0], b[1], nx, ny, 1.0f);
+	add_vertex(g, a[0], a[1], nx, ny, 0.0f);
+	add_vertex(g, b[0], b[1], nx, ny, 1.0f);
+	add_vertex(g, b[0], b[1], nx, ny, 0.0f);
+	add_vertex(g, a[0], a[1], nx, ny, 0.0f);
+
+	// Follow the incident triangles to the next boundary edge at this corner.
+	// The two strips leave a gap on a convex turn. A bevel triangle covers it.
+	while (triangle[3 + end] != TESS_UNDEF) {
+		triangle = &triangles[triangle[3 + end] * 6];
+		for (end = 0; end < 3 && triangle[end] != end_vertex; ++end)
+			;
+		if (end == 3)
+			return;
 	}
-	return w;
+	float mx, my;
+	if (outward_normal(vertices, triangle, end, &mx, &my) &&
+		(nx * my - ny * mx) * winding > 0.0f) {
+		add_vertex(g, b[0], b[1], nx, ny, 1.0f);
+		add_vertex(g, b[0], b[1], nx, ny, 0.0f);
+		add_vertex(g, b[0], b[1], mx, my, 0.0f);
+	}
 }
 
 static int
-inside_at(const struct vg_path *p, int evenodd, float x, float y) {
-	int w = winding_at(p, x, y);
-	return evenodd ? (w & 1) : (w != 0);
-}
-
-// ---------------------------------------------------------------------------
-// tesselation
-
-static int
-tesselate(struct vg_geometry *g, const struct vg_path *p, int evenodd) {
-	// libtess2 may keep the contour pointers until tessTesselate, so all
-	// points live in one buffer that outlives the call.
-	size_t total = 0;
-	int k;
-	for (k = 0; k < p->n; k++) {
-		if (p->c[k].n >= 3)
-			total += (size_t)p->c[k].n * 2;
-	}
-	if (total == 0)
-		return -1;
-	TESSreal *buf = (TESSreal *)malloc(total * sizeof(TESSreal));
-	if (buf == NULL)
+build_geometry(struct vg_geometry *g, const struct vg_path *p, int evenodd) {
+	vg_geometry_reset(g);
+	if (p->oom)
 		return -1;
 	TESStesselator *tess = tessNewTess(NULL);
-	if (tess == NULL) {
-		free(buf);
+	if (tess == NULL)
 		return -1;
-	}
-	TESSreal *v = buf;
 	int added = 0;
-	for (k = 0; k < p->n; k++) {
-		const struct vg_contour *c = &p->c[k];
+	for (int i = 0; i < p->n; ++i) {
+		const struct vg_contour *c = &p->c[i];
 		if (c->n < 3)
 			continue;
-		int i;
-		for (i = 0; i < c->n * 2; i++)
-			v[i] = (TESSreal)c->pts[i];
-		tessAddContour(tess, 2, v, (int)sizeof(TESSreal) * 2, c->n);
-		v += c->n * 2;
+		tessAddContour(tess, 2, c->pts, (int)sizeof(float) * 2, c->n);
 		++added;
 	}
 	int rule = evenodd ? TESS_WINDING_ODD : TESS_WINDING_NONZERO;
-	if (added == 0 || !tessTesselate(tess, rule, TESS_POLYGONS, 3, 2, NULL)) {
+	if (added == 0 || !tessTesselate(tess, rule, TESS_CONNECTED_POLYGONS, 3, 2, NULL)) {
 		tessDeleteTess(tess);
-		free(buf);
 		return -1;
 	}
-	const TESSreal *verts = tessGetVertices(tess);
-	const TESSindex *elems = tessGetElements(tess);
-	int nelem = tessGetElementCount(tess);
-	int i;
-	for (i = 0; i < nelem; i++) {
-		int j;
-		for (j = 0; j < 3; j++) {
-			TESSindex index = elems[i * 3 + j];
-			if (index == TESS_UNDEF)
-				continue;
-			add_vertex(g, (float)verts[index * 2], (float)verts[index * 2 + 1], 0.0f, 0.0f, 1.0f);
+	const TESSreal *vertices = tessGetVertices(tess);
+	const TESSindex *triangles = tessGetElements(tess);
+	int count = tessGetElementCount(tess);
+	for (int i = 0; i < count; ++i) {
+		const TESSindex *triangle = &triangles[i * 6];
+		for (int j = 0; j < 3; ++j) {
+			const TESSreal *v = &vertices[triangle[j] * 2];
+			add_vertex(g, v[0], v[1], 0.0f, 0.0f, 1.0f);
+		}
+	}
+	for (int i = 0; i < count; ++i) {
+		const TESSindex *triangle = &triangles[i * 6];
+		for (int j = 0; j < 3; ++j) {
+			if (triangle[3 + j] == TESS_UNDEF)
+				add_fringe(g, vertices, triangles, triangle, j);
 		}
 	}
 	tessDeleteTess(tess);
-	free(buf);
-	return 0;
-}
-
-// ---------------------------------------------------------------------------
-// anti-aliasing fringe
-
-static void
-add_fringe(struct vg_geometry *g, const struct vg_path *p, int evenodd, float eps) {
-	int k;
-	for (k = 0; k < p->n; k++) {
-		const struct vg_contour *c = &p->c[k];
-		if (c->n < 2)
-			continue;
-		int i;
-		for (i = 0; i < c->n; i++) {
-			int j = (i + 1) % c->n;
-			float x0 = c->pts[i * 2], y0 = c->pts[i * 2 + 1];
-			float x1 = c->pts[j * 2], y1 = c->pts[j * 2 + 1];
-			float dx = x1 - x0, dy = y1 - y0;
-			float len = sqrtf(dx * dx + dy * dy);
-			if (len < MERGE_EPS)
-				continue;
-			float nx = -dy / len, ny = dx / len;
-			float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
-			int w1 = inside_at(p, evenodd, mx + nx * eps, my + ny * eps);
-			int w2 = inside_at(p, evenodd, mx - nx * eps, my - ny * eps);
-			if (w1 == w2)
-				continue;	// an interior edge of a self-intersection
-			if (w1) {
-				nx = -nx;
-				ny = -ny;
-			}
-			add_vertex(g, x0, y0, nx, ny, 1.0f);
-			add_vertex(g, x1, y1, nx, ny, 1.0f);
-			add_vertex(g, x0, y0, nx, ny, 0.0f);
-			add_vertex(g, x1, y1, nx, ny, 1.0f);
-			add_vertex(g, x1, y1, nx, ny, 0.0f);
-			add_vertex(g, x0, y0, nx, ny, 0.0f);
-		}
-	}
-}
-
-static int
-build_geometry(struct vg_geometry *g, struct vg_path *p, int evenodd, float tol) {
-	vg_geometry_reset(g);
-	if (tesselate(g, p, evenodd))
-		return -1;
-	add_fringe(g, p, evenodd, tol > 0 ? tol : SAMPLE_EPS);
 	finish_geometry(g);
-	if (g->oom)
-		return -1;
-	return 0;
+	return g->oom ? -1 : 0;
 }
 
 int
 vg_build_fill(struct vg_geometry *g, struct vg_path *p, int evenodd, float tol) {
-	return build_geometry(g, p, evenodd, tol);
+	(void)tol;
+	return build_geometry(g, p, evenodd);
 }
 
 // ---------------------------------------------------------------------------
 // stroke outline
 
-struct point_list {
-	float *pts;
-	int n, cap;
+struct point {
+	float x, y;
 };
 
-static void
-plist_free(struct point_list *l) {
-	free(l->pts);
-	memset(l, 0, sizeof(*l));
+static struct point
+offset(struct point p, struct point direction, float distance) {
+	return (struct point){p.x + direction.x * distance, p.y + direction.y * distance};
+}
+
+static struct point
+left_normal(struct point direction) {
+	return (struct point){-direction.y, direction.x};
 }
 
 static int
-plist_push(struct point_list *l, float x, float y) {
-	if (l->n == l->cap) {
-		int cap = l->cap ? l->cap * 2 : 64;
-		float *pts = (float *)realloc(l->pts, (size_t)cap * 2 * sizeof(float));
-		if (pts == NULL)
+outline_point(struct vg_contour *c, struct point p) {
+	return contour_push(c, p.x, p.y);
+}
+
+static int
+arc_segments(float angle, float radius, float tol, int minimum) {
+	// The sagitta of a chord is 2 * radius * sin(step / 4)^2.
+	float ratio = (tol / radius) * 0.5f;
+	float step = ratio < 1.0f ? 4.0f * atan2f(sqrtf(ratio), sqrtf(1.0f - ratio)) : 2.0f * PI;
+	float segments = ceilf(angle / step);
+	if (segments > 65536.0f)
+		return 65536;
+	return segments > minimum ? (int)segments : minimum;
+}
+
+static int
+round_corner(struct vg_contour *c, struct point center, struct point from,
+	float angle, float radius, float tol, int minimum) {
+	int segments = arc_segments(angle, radius, tol, minimum);
+	float start = atan2f(from.y, from.x);
+	for (int i = 1; i < segments; ++i) {
+		float a = start - angle * (float)i / (float)segments;
+		if (outline_point(c, offset(center, (struct point){cosf(a), sinf(a)}, radius)))
 			return -1;
-		l->pts = pts;
-		l->cap = cap;
 	}
-	l->pts[l->n * 2] = x;
-	l->pts[l->n * 2 + 1] = y;
-	++l->n;
 	return 0;
 }
 
-static void
-push_join(struct point_list *l, float px, float py, float n0x, float n0y,
-	float n1x, float n1y, float hw, int join, float miter_limit, int side) {
-	if (side < 0) {
-		n0x = -n0x; n0y = -n0y;
-		n1x = -n1x; n1y = -n1y;
-	}
-	switch (join) {
-	case VG_JOIN_ROUND: {
-		float a0 = atan2f(n0y, n0x);
-		float a1 = atan2f(n1y, n1x);
-		float da = a1 - a0;
-		while (da > PI) da -= 2 * PI;
-		while (da < -PI) da += 2 * PI;
-		int segs = (int)(fabsf(da) / (PI / 8.0f)) + 1;
-		if (segs > 32) segs = 32;
-		int i;
-		for (i = 0; i <= segs; i++) {
-			float a = a0 + da * (float)i / (float)segs;
-			if (plist_push(l, px + cosf(a) * hw, py + sinf(a) * hw))
-				return;
-		}
-		break;
-	}
-	case VG_JOIN_BEVEL:
-		plist_push(l, px + n0x * hw, py + n0y * hw);
-		plist_push(l, px + n1x * hw, py + n1y * hw);
-		break;
-	default: {
-		float mx = n0x + n1x, my = n0y + n1y;
-		float len = sqrtf(mx * mx + my * my);
-		float scale = 0.0f;
-		if (len > 1e-6f) {
-			mx /= len;
-			my /= len;
-			float d = mx * n0x + my * n0y;
-			if (d > 1e-3f)
-				scale = 1.0f / d;
-		}
-		if (scale <= 0.0f || scale > miter_limit) {
-			plist_push(l, px + n0x * hw, py + n0y * hw);
-			plist_push(l, px + n1x * hw, py + n1y * hw);
-		} else {
-			plist_push(l, px + mx * scale * hw, py + my * scale * hw);
-		}
-		break;
-	}
-	}
-}
-
-static void
-push_cap(struct vg_contour *c, float px, float py, float dx, float dy,
-	float hw, int kind, int end) {
-	float nx = -dy, ny = dx;	// left normal
-	if (kind == VG_CAP_BUTT)
-		return;
-	if (kind == VG_CAP_SQUARE) {
-		if (end) {
-			contour_push(c, px + dx * hw + nx * hw, py + dy * hw + ny * hw);
-			contour_push(c, px + dx * hw - nx * hw, py + dy * hw - ny * hw);
-		} else {
-			contour_push(c, px - dx * hw - nx * hw, py - dy * hw - ny * hw);
-			contour_push(c, px - dx * hw + nx * hw, py - dy * hw + ny * hw);
-		}
-		return;
-	}
-	// round
-	int segs = 16;
-	int i;
-	for (i = 1; i < segs; i++) {
-		float t = (float)i / (float)segs;
-		float cs = cosf(t * PI);
-		float sn = sinf(t * PI);
-		float vx, vy;
-		if (end) {
-			vx = nx * cs + dx * sn;
-			vy = ny * cs + dy * sn;
-		} else {
-			vx = -nx * cs - dx * sn;
-			vy = -ny * cs - dy * sn;
-		}
-		float len = sqrtf(vx * vx + vy * vy);
-		if (len < 1e-6f)
-			continue;
-		contour_push(c, px + vx / len * hw, py + vy / len * hw);
-	}
-}
-
-// Append one side of a stroked contour. For closed contours this is a ring
-// itself, for open ones a ribbon (two sides joined by caps).
+// Each segment, join and cap contributes a clockwise filled contour. The
+// nonzero winding rule forms their union, including when a stroke folds back
+// or its width consumes the interior of a closed path.
 static int
-stroke_one(struct vg_path *out, const struct vg_contour *src, float hw, int cap, int join, float miter_limit) {
-	int n = src->n;
-	if (n < 2)
+stroke_segment(struct vg_path *out, struct point start, struct point end,
+	struct point direction, float hw) {
+	struct vg_contour *c = new_contour(out);
+	if (c == NULL)
+		return -1;
+	struct point normal = left_normal(direction);
+	return outline_point(c, offset(start, normal, hw)) ||
+		outline_point(c, offset(end, normal, hw)) ||
+		outline_point(c, offset(end, normal, -hw)) ||
+		outline_point(c, offset(start, normal, -hw));
+}
+
+static int
+stroke_join(struct vg_path *out, struct point p, struct point prev, struct point next,
+	float hw, int join, float miter_limit, float tol) {
+	float turn = prev.x * next.y - prev.y * next.x;
+	float dot = prev.x * next.x + prev.y * next.y;
+	if (turn == 0.0f && dot >= 0.0f)
 		return 0;
-	struct point_list left = {0}, right = {0};
-	int closed = src->closed;
-	int i;
-	for (i = 0; i < n; i++) {
-		float px = src->pts[i * 2], py = src->pts[i * 2 + 1];
-		float n0x, n0y, n1x, n1y;
-		if (closed || (i > 0 && i < n - 1)) {
-			int ip = (i == 0) ? n - 1 : i - 1;
-			int in = (i == n - 1) ? 0 : i + 1;
-			float ax = px - src->pts[ip * 2], ay = py - src->pts[ip * 2 + 1];
-			float bx = src->pts[in * 2] - px, by = src->pts[in * 2 + 1] - py;
-			float la = sqrtf(ax * ax + ay * ay);
-			float lb = sqrtf(bx * bx + by * by);
-			if (la < MERGE_EPS || lb < MERGE_EPS)
-				continue;
-			n0x = -ay / la; n0y = ax / la;
-			n1x = -by / lb; n1y = bx / lb;
-			push_join(&left, px, py, n0x, n0y, n1x, n1y, hw, join, miter_limit, 1);
-			push_join(&right, px, py, n0x, n0y, n1x, n1y, hw, join, miter_limit, -1);
-		} else if (i == 0) {
-			float dx = src->pts[2] - px, dy = src->pts[3] - py;
-			float l = sqrtf(dx * dx + dy * dy);
-			if (l < MERGE_EPS)
-				continue;
-			n0x = -dy / l; n0y = dx / l;
-			plist_push(&left, px + n0x * hw, py + n0y * hw);
-			plist_push(&right, px - n0x * hw, py - n0y * hw);
-		} else {
-			float dx = px - src->pts[(i - 1) * 2];
-			float dy = py - src->pts[(i - 1) * 2 + 1];
-			float l = sqrtf(dx * dx + dy * dy);
-			if (l < MERGE_EPS)
-				continue;
-			n0x = -dy / l; n0y = dx / l;
-			plist_push(&left, px + n0x * hw, py + n0y * hw);
-			plist_push(&right, px - n0x * hw, py - n0y * hw);
+	// Only the outside of the turn needs a join. Order it clockwise.
+	struct point from = left_normal(prev);
+	struct point to = left_normal(next);
+	if (turn > 0) {
+		from = (struct point){next.y, -next.x};
+		to = (struct point){prev.y, -prev.x};
+	}
+	struct vg_contour *c = new_contour(out);
+	if (c == NULL || outline_point(c, p) || outline_point(c, offset(p, from, hw)))
+		return -1;
+	if (join == VG_JOIN_ROUND) {
+		float angle = atan2f(fabsf(turn), dot);
+		if (round_corner(c, p, from, angle, hw, tol, (int)(angle / (PI / 8.0f)) + 1))
+			return -1;
+	} else if (join == VG_JOIN_MITER) {
+		float denom = 1.0f + dot;
+		if (denom > 0.0f && sqrtf(2.0f / denom) <= miter_limit) {
+			struct point miter = {(from.x + to.x) / denom, (from.y + to.y) / denom};
+			if (outline_point(c, offset(p, miter, hw)))
+				return -1;
 		}
 	}
-	if (left.n < 2 || right.n < 2) {
-		plist_free(&left);
-		plist_free(&right);
+	return outline_point(c, offset(p, to, hw));
+}
+
+static int
+stroke_cap(struct vg_path *out, struct point p, struct point outward, float hw,
+	int cap, float tol) {
+	if (cap == VG_CAP_BUTT)
 		return 0;
+	struct vg_contour *c = new_contour(out);
+	struct point normal = left_normal(outward);
+	struct point a = offset(p, normal, hw), b = offset(p, normal, -hw);
+	if (c == NULL || outline_point(c, a))
+		return -1;
+	if (cap == VG_CAP_SQUARE) {
+		if (outline_point(c, offset(a, outward, hw)) || outline_point(c, offset(b, outward, hw)))
+			return -1;
+	} else if (round_corner(c, p, normal, PI, hw, tol, 16)) {
+		return -1;
 	}
+	return outline_point(c, b);
+}
 
-	if (closed) {
-		struct vg_contour *a = new_contour(out);
-		struct vg_contour *b = new_contour(out);
-		if (a == NULL || b == NULL)
-			goto fail;
-		a->closed = 1;
-		b->closed = 1;
-		for (i = 0; i < left.n; i++)
-			contour_push(a, left.pts[i * 2], left.pts[i * 2 + 1]);
-		// the inner ring runs the other way, so the nonzero fill leaves
-		// the middle empty and only the band between them is drawn
-		for (i = right.n - 1; i >= 0; i--)
-			contour_push(b, right.pts[i * 2], right.pts[i * 2 + 1]);
-	} else {
-		struct vg_contour *c = new_contour(out);
-		if (c == NULL)
-			goto fail;
-		c->closed = 1;
-		for (i = 0; i < left.n; i++)
-			contour_push(c, left.pts[i * 2], left.pts[i * 2 + 1]);
-		float ex = src->pts[(n - 1) * 2], ey = src->pts[(n - 1) * 2 + 1];
-		float dx = ex - src->pts[(n - 2) * 2], dy = ey - src->pts[(n - 2) * 2 + 1];
-		float dl = sqrtf(dx * dx + dy * dy);
-		if (dl < MERGE_EPS)
-			goto fail;
-		push_cap(c, ex, ey, dx / dl, dy / dl, hw, cap, 1);
-		for (i = right.n - 1; i >= 0; i--)
-			contour_push(c, right.pts[i * 2], right.pts[i * 2 + 1]);
-		float sx = src->pts[0], sy = src->pts[1];
-		dx = src->pts[2] - sx;
-		dy = src->pts[3] - sy;
-		dl = sqrtf(dx * dx + dy * dy);
-		if (dl < MERGE_EPS)
-			goto fail;
-		push_cap(c, sx, sy, dx / dl, dy / dl, hw, cap, 0);
+static int
+stroke_one(struct vg_path *out, const struct vg_contour *src, float hw, int cap, int join,
+	float miter_limit, float tol) {
+	if (src->n < 2)
+		return 0;
+	struct point first = {src->pts[0], src->pts[1]};
+	struct point start = first, first_dir = {0}, prev = {0};
+	int segments = 0;
+	int edges = src->closed ? src->n : src->n - 1;
+	for (int i = 0; i < edges; ++i) {
+		int j = (i + 1) % src->n;
+		struct point end = {src->pts[j * 2], src->pts[j * 2 + 1]};
+		struct point dir = {end.x - start.x, end.y - start.y};
+		float len = (float)sqrt((double)dir.x * dir.x + (double)dir.y * dir.y);
+		if (!isfinite(len))
+			return -1;
+		if (len == 0.0f)
+			continue;
+		dir.x /= len;
+		dir.y /= len;
+		if (stroke_segment(out, start, end, dir, hw))
+			return -1;
+		if (segments == 0) {
+			first_dir = dir;
+		} else if (stroke_join(out, start, prev, dir, hw, join, miter_limit, tol)) {
+			return -1;
+		}
+		prev = dir;
+		start = end;
+		++segments;
 	}
-	plist_free(&left);
-	plist_free(&right);
-	return 0;
-
-fail:
-	plist_free(&left);
-	plist_free(&right);
-	return -1;
+	if (segments == 0)
+		return 0;
+	if (src->closed)
+		return stroke_join(out, first, prev, first_dir, hw, join, miter_limit, tol);
+	struct point backwards = {-first_dir.x, -first_dir.y};
+	return stroke_cap(out, first, backwards, hw, cap, tol) ||
+		stroke_cap(out, start, prev, hw, cap, tol);
 }
 
 int
 vg_build_stroke(struct vg_geometry *g, struct vg_path *p, float width, int cap, int join, float miter, int evenodd, float tol) {
 	(void)evenodd;
+	if (p->oom || !isfinite(width) || width < 0.0f)
+		return -1;
+	float hw = width * 0.5f;
+	if (hw == 0.0f) {
+		vg_geometry_reset(g);
+		finish_geometry(g);
+		return 0;
+	}
 	struct vg_path outline;
 	vg_path_init(&outline);
-	float hw = width * 0.5f;
-	if (hw <= 0.0f)
-		hw = 0.5f;
+	if (!(tol > 0.0f) || !isfinite(tol))
+		tol = FLAT_TOL;
 	int i;
 	for (i = 0; i < p->n; i++) {
-		if (stroke_one(&outline, &p->c[i], hw, cap, join, miter > 0 ? miter : 4.0f)) {
+		if (stroke_one(&outline, &p->c[i], hw, cap, join, miter > 0 ? miter : 4.0f, tol)) {
 			vg_path_free(&outline);
 			return -1;
 		}
 	}
-	// a stroke outline is a ring, always filled with the nonzero rule
-	int r = build_geometry(g, &outline, 0, tol);
+	// Union the stroke pieces with the nonzero rule.
+	int r = build_geometry(g, &outline, 0);
 	vg_path_free(&outline);
 	return r;
 }

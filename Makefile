@@ -23,15 +23,25 @@ else
 endif
 
 TESS_SRC := $(wildcard $(LIBTESS2_DIR)/Source/*.c)
-SRC = src/shape_tess.c src/lvg.c src/vg_extlua.c $(SOLUNA_DIR)/extlua/extlua.c $(TESS_SRC)
+GEOMETRY_SRC = src/shape_tess.c src/lvg.c $(TESS_SRC)
+SRC = $(GEOMETRY_SRC) src/vg_extlua.c $(SOLUNA_DIR)/extlua/extlua.c
+LUA_DIR = $(SOLUNA_DIR)/3rd/lua
+LUA_SRC = $(filter-out $(addprefix $(LUA_DIR)/,lua.c onelua.c ltests.c),$(wildcard $(LUA_DIR)/*.c))
 
-.PHONY: all clean
+.PHONY: all clean test
 
 all: $(TARGET)
 
 $(TARGET): $(SRC) src/shape_tess.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -fPIC $(SHARED) $(INCLUDES) -o $@ $(SRC) -lm
+
+test: build/geometry-test
+	./build/geometry-test
+
+build/geometry-test: test/geometry.c $(GEOMETRY_SRC) $(LUA_SRC) src/shape_tess.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ test/geometry.c $(GEOMETRY_SRC) $(LUA_SRC) -lm
 
 clean:
 	rm -rf build

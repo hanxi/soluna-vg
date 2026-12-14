@@ -52,6 +52,7 @@ Native:
 git submodule update --init
 make SOLUNA_DIR=/path/to/soluna
 # → build/lib/vg.so (or .dylib / .dll)
+make test SOLUNA_DIR=/path/to/soluna
 ```
 
 The module is linked together with `<soluna>/extlua/extlua.c`, so it does not
@@ -96,10 +97,11 @@ string, which is handy when the geometry is built in code (charts, rounded
 rectangles, rings).
 
 A path with both `fill` and `stroke` produces two parts, in that order.
+A stroke of width zero produces no geometry.
 
-Options (`opts`): `scale` (default 1), `tolerance` (flattening tolerance in
-logical pixels, default 0.25), `opacity` (extra alpha multiplier), `winding`
-(`"nonzero"` / `"evenodd"`, overrides `path.rule`).
+Options (`opts`): `scale` (default 1), `tolerance` (curve and round stroke
+approximation in input coordinates, default 0.25), `opacity` (extra alpha
+multiplier), `winding` (`"nonzero"` / `"evenodd"`, overrides `path.rule`).
 
 The path table format is documented in `docs/path_table.lua`.
 
@@ -108,9 +110,9 @@ The path table format is documented in `docs/path_table.lua`.
 - fill: nonzero and even-odd winding (libtess2), holes and self-intersection
   included;
 - stroke: miter / round / bevel joins, butt / round / square caps;
-- AA fringes follow the authored contours. Edges created by self-intersection
-  inside the shape are skipped (the fill covers them). Adjacent
-  semi-transparent shapes each blend along their shared edge, and the fringe
+- AA fringes follow the tessellated boundary, including holes and edges split
+  by self-intersections. Adjacent semi-transparent shapes each blend along
+  their shared edge, and the fringe
   is on the outside of the path only, so a shape reads about half a pixel
   fatter than an exactly centered fringe would;
 - unit is the logical pixel, like the rest of soluna. Use `opts.scale` to bake

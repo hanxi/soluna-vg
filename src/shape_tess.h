@@ -29,6 +29,7 @@ struct vg_path {
 	struct vg_contour *c;
 	int n;
 	int cap;
+	int oom;
 };
 
 struct vg_geometry {
@@ -51,11 +52,11 @@ void vg_geometry_free(struct vg_geometry *g);
 void vg_geometry_reset(struct vg_geometry *g);
 
 // Fill the contours with libtess2 (nonzero or even-odd winding), then add
-// an anti-aliasing fringe along the authored contours. Returns 0 on success.
+// an anti-aliasing fringe along the tessellated boundary. Returns 0 on success.
 int vg_build_fill(struct vg_geometry *g, struct vg_path *p, int evenodd, float tol);
 
-// Expand the polylines into a stroke outline, then fill it. Handles closed
-// contours (a ring) and open ones (a ribbon with caps). Returns 0 on success.
+// Fill the union of the stroke segments, joins, and open-contour caps.
+// Returns 0 on success.
 int vg_build_stroke(struct vg_geometry *g, struct vg_path *p, float width, int cap, int join, float miter, int evenodd, float tol);
 
 // The bounding box of the geometry, valid after a successful build.
