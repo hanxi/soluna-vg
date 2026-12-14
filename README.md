@@ -117,3 +117,7 @@ The path table format is documented in `docs/path_table.lua`.
   another size;
 - the module is CPU side only: it produces strings, the engine uploads them
   once into `shape_bank`.
+
+## License
+
+[MIT](LICENSE)
