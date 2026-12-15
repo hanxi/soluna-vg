@@ -13,7 +13,7 @@ path table (Lua) → flatten → stroke outline → libtess2 → AA fringe → g
 
 The output is a shape geometry header followed by a list of triangle vertices.
 Both layouts are defined in Soluna's `extlua/shape_geo.h`. Build against a Soluna
-checkout with `SHAPE_GEO_VERSION` 2. The geometry uses native byte order and is
+checkout with `SHAPE_GEO_VERSION` 1. The geometry uses native byte order and is
 packed into one Lua string:
 
 ```

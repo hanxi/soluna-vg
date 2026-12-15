@@ -2,7 +2,7 @@ local vg = require "ext.vg"
 
 local function decode(geometry)
 	local version, count, x0, y0, x1, y1, format, offset = string.unpack("=I4I4ffffI4", geometry)
-	assert(version == 2 and count % 3 == 0)
+	assert(version == 1 and count % 3 == 0)
 	assert(format == 0 or format == 1)
 	assert(#geometry == 28 + count * (format == 0 and 8 or 20))
 	local vertices = {}
