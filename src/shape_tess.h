@@ -37,6 +37,7 @@ struct vg_geometry {
 	size_t n;
 	size_t cap;
 	int oom;
+	int solid_only;	// omit the antialiasing fringe when the caller samples coverage
 };
 
 void vg_path_init(struct vg_path *p);

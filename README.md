@@ -11,18 +11,21 @@ here.
 path table (Lua) → flatten → stroke outline → libtess2 → AA fringe → geometry string
 ```
 
-The output is the `struct shape_geo_header` + `struct shape_geo_vertex[]`
-layout from the engine's `extlua/shape_geo.h`, packed into one Lua string:
+The output is a shape geometry header followed by a list of triangle vertices.
+Both layouts are defined in Soluna's `extlua/shape_geo.h`. Build against a Soluna
+checkout with `SHAPE_GEO_VERSION` 2. The geometry uses native byte order and is
+packed into one Lua string:
 
 ```
-| version | count | bbox(minx,miny,maxx,maxy) | vertex x 20B | ...
-|               24B header                 |
+| version | count | bbox(minx,miny,maxx,maxy) | format | vertices ...
+|                    28-byte header                 |
 ```
 
-Each vertex is `x, y, nx, ny, coverage` (20 bytes). `coverage` goes from 1
-(on the path) to 0 (at the outer edge of the fringe), and the engine's vertex
-shader moves the latter along `(nx, ny)` by exactly one physical pixel, so the
-anti-aliasing is one pixel wide at any dpi or layer scale.
+With `antialias = false`, `format` is 0 and each vertex stores `x, y` (8 bytes).
+With the default `antialias = true`, `format` is 1 and each vertex stores
+`x, y, nx, ny, coverage` (20 bytes). On a single-sample target, the shader
+moves the outer fringe along `(nx, ny)` by one physical pixel. Coverage
+interpolates from 1 on the path to 0 at the outer edge.
 
 ## Layout
 
@@ -101,7 +104,8 @@ A stroke of width zero produces no geometry.
 
 Options (`opts`): `scale` (default 1), `tolerance` (curve and round stroke
 approximation in input coordinates, default 0.25), `opacity` (extra alpha
-multiplier), `winding` (`"nonzero"` / `"evenodd"`, overrides `path.rule`).
+multiplier), `winding` (`"nonzero"` / `"evenodd"`, overrides `path.rule`),
+`antialias` (default `true`, set to `false` to output only solid triangles).
 
 The path table format is documented in `docs/path_table.lua`.
 

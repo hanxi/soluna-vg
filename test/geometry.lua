@@ -1,16 +1,22 @@
 local vg = require "ext.vg"
 
 local function decode(geometry)
-	local version, count, x0, y0, x1, y1, offset = string.unpack("I4I4ffff", geometry)
-	assert(version == 1 and count % 3 == 0)
-	assert(#geometry == 24 + count * 20)
+	local version, count, x0, y0, x1, y1, format, offset = string.unpack("=I4I4ffffI4", geometry)
+	assert(version == 2 and count % 3 == 0)
+	assert(format == 0 or format == 1)
+	assert(#geometry == 28 + count * (format == 0 and 8 or 20))
 	local vertices = {}
 	for i = 1, count do
 		local x, y, nx, ny, coverage
-		x, y, nx, ny, coverage, offset = string.unpack("fffff", geometry, offset)
+		if format == 0 then
+			x, y, offset = string.unpack("=ff", geometry, offset)
+			nx, ny, coverage = 0, 0, 1
+		else
+			x, y, nx, ny, coverage, offset = string.unpack("=fffff", geometry, offset)
+		end
 		vertices[i] = {x = x, y = y, nx = nx, ny = ny, coverage = coverage}
 	end
-	return vertices, {x0, y0, x1, y1}
+	return vertices, {x0, y0, x1, y1}, format
 end
 
 local function near(a, b)
@@ -115,6 +121,31 @@ local function winding_and_parts()
 	error("coverage on the inner edge must point into the hole")
 end
 
+local function solid_only_geometry()
+	local path = {verbs = {
+		{"M", 1, 1}, {"L", 7, 1}, {"L", 7, 7}, {"L", 1, 7}, {"Z"},
+	}, fill = 0xff224466, stroke = 0xff553311, width = 0.25}
+	local plain = vg.geometry({path}, {antialias = false})
+	local bordered = vg.geometry({path})
+	assert(#plain == 2 and #bordered == 2)
+	for i, part in ipairs(plain) do
+		local vertices, _, format = decode(part.geometry)
+		local aa_vertices, _, aa_format = decode(bordered[i].geometry)
+		assert(format == 0 and aa_format == 1)
+		assert(#vertices < #aa_vertices)
+		assert(part.color == bordered[i].color)
+		for j, edge in ipairs(part.bbox) do
+			near(edge, bordered[i].bbox[j])
+		end
+		for index, v in ipairs(vertices) do
+			local aa = aa_vertices[index]
+			assert(v.x == aa.x and v.y == aa.y and aa.coverage == 1)
+		end
+	end
+	assert(vg.fill(path, {antialias = false}) == plain[1].geometry)
+	assert(vg.stroke(path, {antialias = false}) == plain[2].geometry)
+end
+
 local function close_then_draw()
 	local a = {verbs = {
 		{"M", 0, 0}, {"L", 4, 0}, {"L", 4, 4}, {"Z"},
@@ -188,6 +219,7 @@ local tests = {
 	fringe_boundaries = fringe_boundaries,
 	close_then_draw = close_then_draw,
 	winding_and_parts = winding_and_parts,
+	solid_only_geometry = solid_only_geometry,
 	round_tolerance = round_tolerance,
 	overlapping_stroke = overlapping_stroke,
 	invalid_numbers = invalid_numbers,

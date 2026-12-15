@@ -34,7 +34,8 @@ grow_geometry(struct vg_geometry *g, size_t need) {
 
 static void
 add_vertex(struct vg_geometry *g, float x, float y, float nx, float ny, float coverage) {
-	if (grow_geometry(g, sizeof(struct shape_geo_vertex)))
+	size_t stride = g->solid_only ? sizeof(struct shape_geo_position) : sizeof(struct shape_geo_vertex);
+	if (grow_geometry(g, stride))
 		return;
 	struct shape_geo_header *h = (struct shape_geo_header *)g->data;
 	if (g->n == sizeof(*h)) {
@@ -46,13 +47,14 @@ add_vertex(struct vg_geometry *g, float x, float y, float nx, float ny, float co
 		if (x > h->maxx) h->maxx = x;
 		if (y > h->maxy) h->maxy = y;
 	}
-	struct shape_geo_vertex *v = (struct shape_geo_vertex *)(g->data + g->n);
-	v->x = x;
-	v->y = y;
-	v->nx = nx;
-	v->ny = ny;
-	v->coverage = coverage;
-	g->n += sizeof(*v);
+	if (g->solid_only) {
+		struct shape_geo_position v = { x, y };
+		memcpy(g->data + g->n, &v, sizeof(v));
+	} else {
+		struct shape_geo_vertex v = { x, y, nx, ny, coverage };
+		memcpy(g->data + g->n, &v, sizeof(v));
+	}
+	g->n += stride;
 }
 
 static void
@@ -61,7 +63,9 @@ finish_geometry(struct vg_geometry *g) {
 		return;
 	struct shape_geo_header *h = (struct shape_geo_header *)g->data;
 	h->version = SHAPE_GEO_VERSION;
-	h->count = (uint32_t)((g->n - sizeof(*h)) / sizeof(struct shape_geo_vertex));
+	h->format = g->solid_only ? SHAPE_GEO_POSITION : SHAPE_GEO_COVERAGE;
+	size_t stride = g->solid_only ? sizeof(struct shape_geo_position) : sizeof(struct shape_geo_vertex);
+	h->count = (uint32_t)((g->n - sizeof(*h)) / stride);
 }
 
 void
@@ -378,11 +382,13 @@ build_geometry(struct vg_geometry *g, const struct vg_path *p, int evenodd) {
 			add_vertex(g, v[0], v[1], 0.0f, 0.0f, 1.0f);
 		}
 	}
-	for (int i = 0; i < count; ++i) {
-		const TESSindex *triangle = &triangles[i * 6];
-		for (int j = 0; j < 3; ++j) {
-			if (triangle[3 + j] == TESS_UNDEF)
-				add_fringe(g, vertices, triangles, triangle, j);
+	if (!g->solid_only) {
+		for (int i = 0; i < count; ++i) {
+			const TESSindex *triangle = &triangles[i * 6];
+			for (int j = 0; j < 3; ++j) {
+				if (triangle[3 + j] == TESS_UNDEF)
+					add_fringe(g, vertices, triangles, triangle, j);
+			}
 		}
 	}
 	tessDeleteTess(tess);

@@ -16,6 +16,7 @@ struct opts {
 	float tol;
 	float opacity;
 	int winding;
+	int solid_only;
 };
 
 struct geometry_job {
@@ -122,6 +123,7 @@ read_opts(lua_State *L, int index, struct opts *o) {
 	o->tol = 0.25f;
 	o->opacity = 1.0f;
 	o->winding = -1;
+	o->solid_only = 0;
 	if (lua_gettop(L) < index || lua_type(L, index) != LUA_TTABLE)
 		return;
 	o->scale = number_field(L, index, "scale", 1.0f);
@@ -133,6 +135,9 @@ read_opts(lua_State *L, int index, struct opts *o) {
 	const char *winding = string_field(L, index, "winding", NULL);
 	if (winding != NULL)
 		o->winding = strcmp(winding, "evenodd") == 0;
+	if (lua_getfield(L, index, "antialias") == LUA_TBOOLEAN)
+		o->solid_only = !lua_toboolean(L, -1);
+	lua_pop(L, 1);
 }
 
 static int
@@ -260,6 +265,7 @@ push_part(lua_State *L, const struct vg_geometry *g, uint32_t color) {
 static int
 render_fill(lua_State *L, int index, const struct opts *o, struct geometry_job *job) {
 	build_path(L, index, o, &job->path);
+	job->geometry.solid_only = o->solid_only;
 	int evenodd = o->winding;
 	if (evenodd < 0)
 		evenodd = strcmp(string_field(L, index, "rule", "nonzero"), "evenodd") == 0;
@@ -269,6 +275,7 @@ render_fill(lua_State *L, int index, const struct opts *o, struct geometry_job *
 static int
 render_stroke(lua_State *L, int index, const struct opts *o, struct geometry_job *job) {
 	build_path(L, index, o, &job->path);
+	job->geometry.solid_only = o->solid_only;
 	float width = number_field(L, index, "width", 1.0f);
 	width = checked_float(L, (double)width * fabsf(o->scale), "scaled stroke width");
 	int cap = cap_value(string_field(L, index, "cap", "butt"));
