@@ -88,7 +88,11 @@ local parts = vg.geometry {
 	},
 }
 
-local ids = soluna.load_shapes(parts)
+local geos = {}
+for i, part in ipairs(parts) do
+	geos[i] = part.geometry
+end
+local ids = soluna.load_shapes(geos)
 
 local callback = {}
 

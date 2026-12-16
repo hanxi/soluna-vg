@@ -301,17 +301,17 @@ lgeometry(lua_State *L) {
 		uint32_t fill = path_color(L, index, "fill", &o, &has_fill);
 		uint32_t stroke = path_color(L, index, "stroke", &o, &has_stroke);
 		if (!has_fill && !has_stroke) {
-			has_fill = 1;
 			fill = apply_opacity(0xff000000, path_opacity(L, index, &o));
 		}
-		if (has_fill) {
+		// Never pass zero alpha to matshape, which accepts 24-bit RGB.
+		if (fill >> 24) {
 			if (render_fill(L, index, &o, job) || vg_geometry_vertex_count(&job->geometry) == 0)
 				return luaL_error(L, "Failed to tessellate the path");
 			push_part(L, &job->geometry, fill);
 			lua_rawseti(L, -3, ++out);
 			clear_job(job);
 		}
-		if (has_stroke) {
+		if (stroke >> 24) {
 			if (render_stroke(L, index, &o, job))
 				return luaL_error(L, "Failed to stroke the path");
 			if (vg_geometry_vertex_count(&job->geometry) > 0) {

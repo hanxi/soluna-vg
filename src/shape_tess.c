@@ -37,15 +37,14 @@ add_vertex(struct vg_geometry *g, float x, float y, float nx, float ny, float co
 	size_t stride = g->solid_only ? sizeof(struct shape_geo_position) : sizeof(struct shape_geo_vertex);
 	if (grow_geometry(g, stride))
 		return;
-	struct shape_geo_header *h = (struct shape_geo_header *)g->data;
-	if (g->n == sizeof(*h)) {
-		h->minx = h->maxx = x;
-		h->miny = h->maxy = y;
+	if (g->n == sizeof(struct shape_geo_header)) {
+		g->minx = g->maxx = x;
+		g->miny = g->maxy = y;
 	} else {
-		if (x < h->minx) h->minx = x;
-		if (y < h->miny) h->miny = y;
-		if (x > h->maxx) h->maxx = x;
-		if (y > h->maxy) h->maxy = y;
+		if (x < g->minx) g->minx = x;
+		if (y < g->miny) g->miny = y;
+		if (x > g->maxx) g->maxx = x;
+		if (y > g->maxy) g->maxy = y;
 	}
 	if (g->solid_only) {
 		struct shape_geo_position v = { x, y };
@@ -87,11 +86,10 @@ vg_geometry_reset(struct vg_geometry *g) {
 
 void
 vg_geometry_bbox(const struct vg_geometry *g, float *minx, float *miny, float *maxx, float *maxy) {
-	const struct shape_geo_header *h = (const struct shape_geo_header *)g->data;
-	*minx = h->minx;
-	*miny = h->miny;
-	*maxx = h->maxx;
-	*maxy = h->maxy;
+	*minx = g->minx;
+	*miny = g->miny;
+	*maxx = g->maxx;
+	*maxy = g->maxy;
 }
 
 int

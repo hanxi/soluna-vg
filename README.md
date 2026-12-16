@@ -3,9 +3,8 @@
 Path table → triangle mesh for soluna's `shape` material.
 
 An [extlua](https://blog.codingnow.com/2026/03/soluna_external_lib.html) module:
-the engine keeps only a generic mesh material (`matshape`) plus a shared
-`shape_bank`, while everything about turning vector paths into geometry lives
-here.
+Soluna stores and draws triangle meshes. This module converts vector paths
+into triangles and computes each part’s bounding box.
 
 ```
 path table (Lua) → flatten → stroke outline → libtess2 → AA fringe → geometry string
@@ -17,9 +16,12 @@ checkout with `SHAPE_GEO_VERSION` 1. The geometry uses native byte order and is
 packed into one Lua string:
 
 ```
-| version | count | bbox(minx,miny,maxx,maxy) | format | vertices ...
-|                    28-byte header                 |
+| version | count | format | vertices ...
+|      12-byte header      |
 ```
+
+`vg.geometry` returns bounds separately in `part.bbox`. Build the engine
+and module against the same `shape_geo.h`.
 
 With `antialias = false`, `format` is 0 and each vertex stores `x, y` (8 bytes).
 With the default `antialias = true`, `format` is 1 and each vertex stores
@@ -89,8 +91,14 @@ local parts = vg.geometry {
 		join = "round",
 	},
 }
-local ids = soluna.load_shapes(parts)		-- accepts parts or plain strings
-batch:add(matshape.shape(ids[1], parts[1].color), 100, 100)
+local geos = {}
+for i, part in ipairs(parts) do
+	geos[i] = part.geometry
+end
+local ids = soluna.load_shapes(geos)
+for i, id in ipairs(ids) do
+	batch:add(matshape.shape(id, parts[i].color), 100, 100)
+end
 ```
 
 `vg.geometry(paths, opts)` returns
@@ -99,8 +107,10 @@ batch:add(matshape.shape(ids[1], parts[1].color), 100, 100)
 string, which is handy when the geometry is built in code (charts, rounded
 rectangles, rings).
 
-A path with both `fill` and `stroke` produces two parts, in that order.
-A stroke of width zero produces no geometry.
+`vg.geometry` emits the fill before the stroke. Colors use `0xAARRGGBB`.
+A zero high byte means opaque `0xRRGGBB` shorthand. To hide a path, use
+`opacity = 0`. Paints whose alpha rounds to zero after applying opacity
+and strokes of width zero produce no geometry.
 
 Options (`opts`): `scale` (default 1), `tolerance` (curve and round stroke
 approximation in input coordinates, default 0.25), `opacity` (extra alpha
@@ -122,7 +132,7 @@ The path table format is documented in `docs/path_table.lua`.
 - unit is the logical pixel, like the rest of soluna. Use `opts.scale` to bake
   another size;
 - the module is CPU side only: it produces strings, the engine uploads them
-  once into `shape_bank`.
+  once into the shape vertex buffer.
 
 ## License
 

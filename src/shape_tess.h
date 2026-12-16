@@ -36,6 +36,7 @@ struct vg_geometry {
 	char *data;	// packed shape_geo_header + vertices
 	size_t n;
 	size_t cap;
+	float minx, miny, maxx, maxy;
 	int oom;
 	int solid_only;	// omit the antialiasing fringe when the caller samples coverage
 };

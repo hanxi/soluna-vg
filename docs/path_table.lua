@@ -46,7 +46,7 @@
 ---@field opacity? number
 
 ---@class soluna.VGGeometry
----@field geometry string 打包后的几何（header + 20B 顶点）/ packed geometry
+---@field geometry string 12 字节头和每顶点 8 或 20 字节 / 12-byte header and 8- or 20-byte vertices
 ---@field color integer ARGB
 ---@field bbox number[] { minx, miny, maxx, maxy }
 
@@ -55,3 +55,4 @@
 ---@field tolerance? number 扁平化容差（逻辑像素），默认 0.25 / flattening tolerance
 ---@field opacity? number 额外 alpha 乘数 / extra alpha multiplier
 ---@field winding? "nonzero"|"evenodd" 覆盖 path.rule / overrides path.rule
+---@field antialias? boolean 生成抗锯齿边缘，默认 true / emit AA fringe, default true

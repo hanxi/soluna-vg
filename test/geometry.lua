@@ -1,10 +1,10 @@
 local vg = require "ext.vg"
 
 local function decode(geometry)
-	local version, count, x0, y0, x1, y1, format, offset = string.unpack("=I4I4ffffI4", geometry)
+	local version, count, format, offset = string.unpack("=I4I4I4", geometry)
 	assert(version == 1 and count % 3 == 0)
 	assert(format == 0 or format == 1)
-	assert(#geometry == 28 + count * (format == 0 and 8 or 20))
+	assert(#geometry == offset - 1 + count * (format == 0 and 8 or 20))
 	local vertices = {}
 	for i = 1, count do
 		local x, y, nx, ny, coverage
@@ -16,7 +16,7 @@ local function decode(geometry)
 		end
 		vertices[i] = {x = x, y = y, nx = nx, ny = ny, coverage = coverage}
 	end
-	return vertices, {x0, y0, x1, y1}, format
+	return vertices, format
 end
 
 local function near(a, b)
@@ -52,7 +52,8 @@ local function closed_circle()
 		},
 		join = "round", width = 2,
 	}
-	local _, bounds = decode(vg.stroke(path))
+	path.stroke = 0xffffffff
+	local bounds = vg.geometry({path})[1].bbox
 	near(bounds[2] + bounds[4], 24)
 	near(bounds[3] - bounds[1], bounds[4] - bounds[2])
 end
@@ -64,7 +65,8 @@ local function mixed_contours()
 		{"M", 0, 6}, {"L", 3, 6},
 		{"M", 10, 10}, {"L", 14, 10}, {"L", 14, 14}, {"L", 10, 14}, {"Z"},
 	}, width = 2}
-	local _, bounds = decode(vg.stroke(path))
+	path.stroke = 0xffffffff
+	local bounds = vg.geometry({path})[1].bbox
 	near(bounds[1], 0)
 	near(bounds[2], -1)
 	near(bounds[3], 15)
@@ -129,11 +131,12 @@ local function solid_only_geometry()
 	local bordered = vg.geometry({path})
 	assert(#plain == 2 and #bordered == 2)
 	for i, part in ipairs(plain) do
-		local vertices, _, format = decode(part.geometry)
-		local aa_vertices, _, aa_format = decode(bordered[i].geometry)
+		local vertices, format = decode(part.geometry)
+		local aa_vertices, aa_format = decode(bordered[i].geometry)
 		assert(format == 0 and aa_format == 1)
 		assert(#vertices < #aa_vertices)
 		assert(part.color == bordered[i].color)
+		assert(#part.bbox == 4 and #bordered[i].bbox == 4)
 		for j, edge in ipairs(part.bbox) do
 			near(edge, bordered[i].bbox[j])
 		end
@@ -213,7 +216,24 @@ local function zero_width()
 	assert(#parts == 1 and parts[1].color == path.fill)
 end
 
+local function opacity()
+	local path = {verbs = {{"M", 0, 0}, {"L", 10, 0}, {"L", 0, 10}, {"Z"}},
+		fill = 0x123456, stroke = 0xff654321, opacity = 0}
+	assert(#vg.geometry({path}) == 0)
+	path.opacity = 1
+	assert(#vg.geometry({path}, {opacity = 0}) == 0)
+	local parts = vg.geometry({path})
+	assert(#parts == 2 and parts[1].color == 0xff123456)
+	-- Alpha can round to zero independently for each paint.
+	path.fill, path.opacity = 0x01123456, 0.25
+	parts = vg.geometry({path})
+	assert(#parts == 1 and parts[1].color == 0x40654321)
+	path.fill, path.stroke = nil, nil
+	assert(#vg.geometry({path}, {opacity = 0}) == 0)
+end
+
 local tests = {
+	opacity = opacity,
 	closed_circle = closed_circle,
 	mixed_contours = mixed_contours,
 	fringe_boundaries = fringe_boundaries,
