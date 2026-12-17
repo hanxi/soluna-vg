@@ -272,6 +272,116 @@ render_fill(lua_State *L, int index, const struct opts *o, struct geometry_job *
 	return vg_build_fill(&job->geometry, &job->path, evenodd, o->tol);
 }
 
+// Split flattened strokes into open runs. Each subpath restarts the pattern.
+static int
+dash_contour(struct vg_path *out, const struct vg_contour *src, const double *dash,
+	int count, double offset, int *budget) {
+	if (src->n < 2)
+		return 0;
+	int index = 0;
+	while (offset >= dash[index]) {
+		offset -= dash[index];
+		index = (index + 1) % count;
+	}
+	double left = dash[index] - offset;
+	int first = out->n;
+	int starts_on = index % 2 == 0;
+	int drawing = 0;
+	int edges = src->closed ? src->n : src->n - 1;
+	for (int i = 0; i < edges; i++) {
+		const float *a = src->pts + 2 * i;
+		const float *b = src->pts + 2 * ((i + 1) % src->n);
+		double dx = (double)b[0] - a[0], dy = (double)b[1] - a[1];
+		double len = hypot(dx, dy);
+		if (!isfinite(len))
+			return -1;
+		for (double pos = 0; pos < len;) {
+			if (left == 0) {
+				if (--*budget < 0)
+					return -1;
+				index = (index + 1) % count;
+				left = dash[index];
+				continue;
+			}
+			double step = fmin(left, len - pos);
+			double end = step == len - pos ? len : pos + step;
+			if (end <= pos)
+				return -1;
+			if (index % 2 == 0) {
+				if (!drawing)
+					vg_path_move_to(out, a[0] + dx * (pos / len), a[1] + dy * (pos / len));
+				vg_path_line_to(out, a[0] + dx * (end / len), a[1] + dy * (end / len));
+				if (out->oom)
+					return -1;
+			}
+			drawing = index % 2 == 0;
+			left -= step;
+			pos = end;
+		}
+	}
+	// A run crossing the closing vertex needs a join there, not two caps.
+	if (src->closed && starts_on && drawing) {
+		if (out->n == first + 1) {
+			vg_path_close(out);
+		} else {
+			struct vg_contour *head = &out->c[first];
+			for (int i = 1; i < head->n; i++)
+				vg_path_line_to(out, head->pts[2*i], head->pts[2*i+1]);
+			head->n = 0;
+		}
+	}
+	return out->oom ? -1 : 0;
+}
+
+static int
+dash_path(lua_State *L, int index, float scale, struct vg_path *path) {
+	if (lua_getfield(L, index, "dash") == LUA_TNIL) {
+		lua_pop(L, 1);
+		return 0;
+	}
+	luaL_checktype(L, -1, LUA_TTABLE);
+	lua_Integer n = luaL_len(L, -1);
+	if (n < 0 || n > 8)
+		return luaL_error(L, "Expected up to 8 dash lengths");
+	int count = (int)n;
+	double dash[16], period = 0;
+	for (int i = 0; i < count; i++) {
+		lua_geti(L, -1, i + 1);
+		double length = checked_float(L, luaL_checknumber(L, -1) * scale, "dash length");
+		lua_pop(L, 1);
+		if (length < 0)
+			return luaL_error(L, "Negative dash length");
+		dash[i] = length;
+		period += length;
+	}
+	lua_pop(L, 1);
+	if (period == 0)
+		return 0;
+	if (count % 2) {
+		memcpy(dash + count, dash, count * sizeof(double));
+		count *= 2;
+		period *= 2;
+	}
+	double offset = fmod((double)number_field(L, index, "dash_offset", 0) * scale, period);
+	if (offset < 0)
+		offset += period;
+	if (offset >= period)
+		offset = 0;
+	struct vg_path runs;
+	vg_path_init(&runs);
+	// Bound expansion for imported paths with extremely short dashes.
+	int budget = 65536;
+	for (int i = 0; i < path->n; i++) {
+		if (dash_contour(&runs, &path->c[i], dash, count, offset, &budget)) {
+			vg_path_free(&runs);
+			return -1;
+		}
+	}
+	vg_path_free(path);
+	*path = runs;
+	return 0;
+}
+
 static int
 render_stroke(lua_State *L, int index, const struct opts *o, struct geometry_job *job) {
 	build_path(L, index, o, &job->path);
@@ -281,6 +391,8 @@ render_stroke(lua_State *L, int index, const struct opts *o, struct geometry_job
 	int cap = cap_value(string_field(L, index, "cap", "butt"));
 	int join = join_value(string_field(L, index, "join", "miter"));
 	float miter = number_field(L, index, "miter", 4.0f);
+	if (job->path.oom || dash_path(L, index, fabsf(o->scale), &job->path))
+		return -1;
 	return vg_build_stroke(&job->geometry, &job->path, width, cap, join, miter, 0, o->tol);
 }
 

@@ -43,6 +43,8 @@
 ---@field cap? "butt"|"round"|"square"
 ---@field join? "miter"|"round"|"bevel"
 ---@field miter? number
+---@field dash? number[] Alternating stroke and gap lengths (up to 8)
+---@field dash_offset? number Distance into the dash pattern at the start of each contour
 ---@field opacity? number
 
 ---@class soluna.VGGeometry

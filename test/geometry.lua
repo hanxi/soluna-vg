@@ -232,7 +232,24 @@ local function opacity()
 	assert(#vg.geometry({path}, {opacity = 0}) == 0)
 end
 
+local function dashed_stroke()
+	local path = {
+		verbs = {{"M", 0, 0}, {"L", 12, 0}, {"L", 12, 12}, {"L", 0, 12}, {"Z"}},
+		width = 2, dash = {3, 2},
+	}
+	local vertices = decode(vg.stroke(path, {antialias = false}))
+	assert(solid_at(vertices, 1, 0) and not solid_at(vertices, 4, 0))
+	assert(solid_at(vertices, 12, 0.5) and not solid_at(vertices, 12, 2))
+	assert(solid_at(vertices, 0, 2) and not solid_at(vertices, 0, 4))
+	path.dash = {3}
+	path.dash_offset = -1
+	vertices = decode(vg.stroke(path, {scale = 2}))
+	assert(not solid_at(vertices, 1, 0) and solid_at(vertices, 3, 0))
+	assert(not solid_at(vertices, 10, 0))
+end
+
 local tests = {
+	dashed_stroke = dashed_stroke,
 	opacity = opacity,
 	closed_circle = closed_circle,
 	mixed_contours = mixed_contours,
